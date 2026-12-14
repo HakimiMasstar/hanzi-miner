@@ -16,3 +16,18 @@ ruby.sandhi { text-decoration: underline dotted; text-underline-offset: 6px; }
 .word-btn { border-radius: 6px; padding: 0 1px; }
 .word-btn:hover { background: #f1f5f9; }
 .word-btn.focus { background: #fef3c7; }
+
+/* Phone screen edges: notch / status bar, home indicator, rounded corners in landscape */
+.safe-top { padding-top: max(0.5rem, env(safe-area-inset-top)); }
+.safe-bottom { padding-bottom: max(0.75rem, env(safe-area-inset-bottom)); }
+.safe-x { padding-left: max(0.75rem, env(safe-area-inset-left)); padding-right: max(0.75rem, env(safe-area-inset-right)); }
+/* Toast sits just under the header, clear of the bottom action bar and the keyboard */
+.toast-pos { top: calc(env(safe-area-inset-top) + 4.25rem); }
+/* Leave room for the bottom action bar so it never covers the end of the result */
+body.has-actions #main { padding-bottom: calc(6.5rem + env(safe-area-inset-bottom)); }
+/* No accidental text selection or callouts on buttons when tapping */
+button { -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+html { -webkit-text-size-adjust: 100%; }
+body { overscroll-behavior-y: none; }
+/* Scroll the result to just below the sticky header */
+#resultCard { scroll-margin-top: calc(env(safe-area-inset-top) + 4rem); }

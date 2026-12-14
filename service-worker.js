@@ -1,5 +1,5 @@
 // Bump the version when the app-shell file list changes.
-const CACHE_NAME = 'hanzi-miner-v1';
+const CACHE_NAME = 'hanzi-miner-v2';
 const APP_SHELL = [
     './',
     './index.html',
