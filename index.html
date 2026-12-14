@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#dc2626">
+    <link rel="manifest" href="manifest.json">
+    <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <title>Hanzi Miner</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="vendor/pinyin-pro.js"></script>
+</head>
+<body class="bg-slate-50 min-h-screen flex flex-col font-sans text-slate-900">
+
+    <header class="bg-white border-b sticky top-0 z-40 p-4 flex justify-between items-center shadow-sm">
+        <h1 class="text-xl font-black text-red-600 tracking-tighter">H-Mine</h1>
+        <button type="button" onclick="openSettings()" class="text-slate-400 p-2" aria-label="Settings">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/>
+                <circle cx="9" cy="6" r="2" fill="white"/><circle cx="15" cy="12" r="2" fill="white"/><circle cx="8" cy="18" r="2" fill="white"/>
+            </svg>
+        </button>
+    </header>
+
+    <main class="flex-grow p-4 max-w-lg mx-auto w-full space-y-4">
+        <div class="bg-white p-5 rounded-3xl shadow-sm border border-slate-100">
+            <textarea id="sentenceInput" lang="zh" class="w-full p-4 bg-slate-50 border-none rounded-2xl focus:ring-2 focus:ring-red-500 outline-none text-lg" rows="3" placeholder="Paste Chinese sentence here..."></textarea>
+            <button id="mineBtn" type="button" onclick="mineSentence()" class="w-full mt-4 bg-red-600 text-white font-bold py-4 rounded-2xl flex justify-center items-center shadow-lg shadow-red-100 active:scale-95 transition disabled:opacity-70">
+                <span id="btnText">Analyze</span>
+                <div id="btnSpinner" class="loading-spinner ml-3 hidden"></div>
+            </button>
+        </div>
+
+        <div id="resultCard" class="bg-white p-4 rounded-3xl shadow-sm border border-slate-100 hidden">
+            <div class="flex justify-end mb-2">
+                <button id="pinyinToggle" type="button" onclick="togglePinyin()" class="text-xs font-bold text-slate-500 bg-slate-100 rounded-full px-3 py-1">Hide pinyin</button>
+            </div>
+            <div id="sentenceView" lang="zh" class="text-2xl leading-[2.6] text-center break-words"></div>
+            <p class="text-[11px] text-slate-400 text-center mt-1">Tap a word to make it the focus of the card</p>
+            <div id="analysisContent" class="space-y-4 text-sm mt-4"></div>
+            <div class="mt-6 flex gap-3">
+                <button id="ankiBtn" type="button" onclick="addToAnki()" class="flex-grow bg-emerald-500 text-white font-bold py-4 rounded-2xl shadow-lg shadow-emerald-50">Add to Anki</button>
+                <button type="button" onclick="clearResult()" class="px-5 bg-slate-50 rounded-2xl text-slate-400" aria-label="Clear">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+    </main>
+
+    <!-- Settings Overlay -->
+    <div id="settingsOverlay" class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-6 hidden" onclick="if (event.target === this) closeSettings()">
+        <div class="bg-white w-full max-w-sm rounded-[2rem] p-8 shadow-2xl relative" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+            <button type="button" onclick="closeSettings()" class="absolute top-5 right-5 text-slate-300 p-2" aria-label="Close settings">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+            <h2 id="settingsTitle" class="text-2xl font-black mb-6 text-center">Settings</h2>
+            <div class="space-y-5">
+                <div>
+                    <label for="apiKeyInput" class="block text-xs font-bold text-slate-400 uppercase mb-2 tracking-widest">Gemini API Key</label>
+                    <input type="password" id="apiKeyInput" class="w-full p-4 bg-slate-50 rounded-xl outline-none focus:ring-2 focus:ring-red-500 shadow-inner" placeholder="Paste key here" autocomplete="off">
+                    <p class="text-[10px] text-slate-400 mt-2">🔒 Stored locally in your browser. Clear browser data to reset.</p>
+                </div>
+                <div>
+                    <label for="modelInput" class="block text-xs font-bold text-slate-400 uppercase mb-2 tracking-widest">Gemini Model</label>
+                    <input type="text" id="modelInput" class="w-full p-4 bg-slate-50 rounded-xl outline-none focus:ring-2 focus:ring-red-500 shadow-inner" placeholder="gemini-3-flash-preview" autocomplete="off" autocapitalize="off" spellcheck="false">
+                </div>
+                <div>
+                    <label for="scriptInput" class="block text-xs font-bold text-slate-400 uppercase mb-2 tracking-widest">I'm learning</label>
+                    <select id="scriptInput" class="w-full p-4 bg-slate-50 rounded-xl outline-none focus:ring-2 focus:ring-red-500 shadow-inner">
+                        <option value="simplified">Simplified (简体)</option>
+                        <option value="traditional">Traditional (繁體)</option>
+                    </select>
+                </div>
+                <button type="button" onclick="saveSettings()" class="w-full bg-slate-900 text-white font-bold py-4 rounded-xl mt-4">Save Configuration</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast" role="status" aria-live="polite" class="fixed bottom-10 left-1/2 -translate-x-1/2 px-8 py-4 rounded-2xl text-white font-bold text-sm shadow-2xl transition-all opacity-0 z-[60] scale-90 text-center min-w-[200px] pointer-events-none"></div>
+
+<script>
+        const DEFAULT_MODEL = 'gemini-3-flash-preview';
+        // Tone colours (1 red, 2 green, 3 blue, 4 purple, neutral grey), inline so they survive into Anki.
+        const TONE_COLORS = { 1: '#e11d48', 2: '#16a34a', 3: '#2563eb', 4: '#9333ea', 0: '#64748b' };
+
+        let currentAnalysis = null;   // Gemini's answer
+        let readings = null;          // per-character pinyin from pinyin-pro
+        let focusIndex = null;        // index into currentAnalysis.words
+        let toastTimer = null;
+
+        const RESPONSE_SCHEMA = {
+            type: 'OBJECT',
+            properties: {
+                sentence: { type: 'STRING' },
+                other_script: { type: 'STRING' },
+                translation: { type: 'STRING' },
+                words: {
+                    type: 'ARRAY',
+                    items: {
+                        type: 'OBJECT',
+                        properties: {
+                            word: { type: 'STRING' },
+                            pinyin: { type: 'STRING' },
+                            meaning: { type: 'STRING' },
+                            part_of_speech: { type: 'STRING' },
+                            hsk: { type: 'STRING' },
+                            measure_word: { type: 'STRING' },
+                            other_script: { type: 'STRING' },
+                            characters: {
+                                type: 'ARRAY',
+                                items: { type: 'OBJECT', properties: { char: { type: 'STRING' }, meaning: { type: 'STRING' } }, required: ['char', 'meaning'] }
+                            },
+                            chengyu_story: { type: 'STRING' },
+                            register: { type: 'STRING' }
+                        },
+                        required: ['word', 'pinyin', 'meaning']
+                    }
+                },
+                grammar: {
+                    type: 'ARRAY',
+                    items: { type: 'OBJECT', properties: { point: { type: 'STRING' }, explanation: { type: 'STRING' } }, required: ['point', 'explanation'] }
+                },
+                regional_note: { type: 'STRING' },
+                slang_or_culture: { type: 'STRING' }
+            },
+            required: ['sentence', 'translation', 'words']
+        };
+
+        function buildPrompt(sentence, script) {
+            const learn = script === 'traditional' ? 'Traditional' : 'Simplified';
+            const other = script === 'traditional' ? 'Simplified' : 'Traditional';
+            return `Analyze this Chinese sentence for a learner of ${learn} Chinese: ${JSON.stringify(sentence)}
+
+Return JSON:
+- sentence: the sentence written in ${learn} characters (convert it if the input uses ${other}); keep the wording and punctuation otherwise unchanged.
+- other_script: the same sentence in ${other} characters.
+- translation: natural English.
+- words: split the sentence into words, in order, exactly as they appear in "sentence" (Chinese has no spaces: group characters into dictionary words, e.g. 学习 is one word). Leave out punctuation. Concatenating all words should give the sentence minus punctuation. For each word:
+  - word: the word as written in "sentence".
+  - pinyin: one syllable per character, separated by spaces, with tone marks, using the reading correct in this sentence (watch characters with several readings, e.g. 行, 了, 长, 得, 还) and dictionary tones (do not apply tone sandhi). Neutral tone without a mark.
+  - meaning: English meaning in this sentence.
+  - part_of_speech: e.g. noun, verb, adjective, particle, measure word.
+  - hsk: HSK 3.0 level "1" to "9", or "beyond" if not in HSK.
+  - measure_word: for nouns, the usual measure word with pinyin, e.g. "本 (běn)"; otherwise "".
+  - other_script: the word in ${other} characters if different, else "".
+  - characters: for words of 2+ characters, each character with its own short meaning; else [].
+  - chengyu_story: if the word is a 成语 or set idiom, its literal meaning and origin in one or two sentences; else "".
+  - register: "written", "spoken", "slang", "internet slang" or "formal" when notable; else "".
+- grammar: the key grammar points (particles such as 了, 的/地/得, 吧, 呢, 着, 过; structures such as 把, 被, 是…的, complements), each with point and explanation.
+- regional_note: mainland vs Taiwan differences in wording or pronunciation, if any; else "".
+- slang_or_culture: slang or cultural notes, else "".`;
+        }
+
+        // ---------- helpers ----------
+        function escapeHtml(str) {
+            if (str === undefined || str === null) return '';
+            return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        function getModel() { return (localStorage.getItem('gemini_model') || '').trim() || DEFAULT_MODEL; }
+        function getScript() { return localStorage.getItem('hanzi_script') === 'traditional' ? 'traditional' : 'simplified'; }
+
+        window.addEventListener('load', () => {
+            document.getElementById('apiKeyInput').value = localStorage.getItem('gemini_api_key') || '';
+            document.getElementById('modelInput').value = getModel();
+            document.getElementById('scriptInput').value = getScript();
+            if (localStorage.getItem('hanzi_hide_pinyin') === '1') setPinyinHidden(true);
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.register('service-worker.js').catch(err => console.warn('Service worker registration failed:', err));
+            }
+        });
+
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSettings(); });
+
+        function openSettings() { document.getElementById('settingsOverlay').classList.remove('hidden'); }
+        function closeSettings() { document.getElementById('settingsOverlay').classList.add('hidden'); }
+
+        function saveSettings() {
+            localStorage.setItem('gemini_api_key', document.getElementById('apiKeyInput').value.trim());
+            const model = document.getElementById('modelInput').value.trim() || DEFAULT_MODEL;
+            localStorage.setItem('gemini_model', model);
+            document.getElementById('modelInput').value = model;
+            localStorage.setItem('hanzi_script', document.getElementById('scriptInput').value);
+            showToast('Settings Saved', 'bg-slate-900');
+            closeSettings();
+        }
+
+        function showToast(msg, color, duration = 1800) {
+            const t = document.getElementById('toast');
+            clearTimeout(toastTimer);
+            t.innerText = msg;
+            t.className = `fixed bottom-10 left-1/2 -translate-x-1/2 px-8 py-4 rounded-2xl text-white font-bold text-sm shadow-2xl transition-all z-[60] text-center min-w-[200px] max-w-[90vw] pointer-events-none opacity-100 scale-100 ${color}`;
+            toastTimer = setTimeout(() => {
+                t.classList.remove('opacity-100', 'scale-100');
+                t.classList.add('opacity-0', 'scale-90');
+            }, duration);
+        }
+
+        function setPinyinHidden(hidden) {
+            document.getElementById('sentenceView').classList.toggle('hide-pinyin', hidden);
+            document.getElementById('pinyinToggle').textContent = hidden ? 'Show pinyin' : 'Hide pinyin';
+            localStorage.setItem('hanzi_hide_pinyin', hidden ? '1' : '0');
+        }
+        function togglePinyin() { setPinyinHidden(!document.getElementById('sentenceView').classList.contains('hide-pinyin')); }
+
+        // ---------- pinyin ----------
+        const TONE_MARKS = { a: 'āáǎà', e: 'ēéěè', i: 'īíǐì', o: 'ōóǒò', u: 'ūúǔù', v: 'ǖǘǚǜ' };
+
+        // "ni3" -> "nǐ", "lv4"/"lü4" -> "lǜ"
+        function numToMarked(num) {
+            const m = /^([a-zü]+?)([0-5])?$/i.exec(num);
+            if (!m) return num;
+            let syl = m[1].toLowerCase().replace(/ü/g, 'v');
+            const tone = Number(m[2] || 0);
+            if (tone >= 1 && tone <= 4) {
+                let idx = syl.indexOf('a');
+                if (idx < 0) idx = syl.indexOf('e');
+                if (idx < 0 && syl.includes('ou')) idx = syl.indexOf('o');
+                if (idx < 0) { for (let i = syl.length - 1; i >= 0; i--) if ('iouv'.includes(syl[i])) { idx = i; break; } }
+                if (idx >= 0) syl = syl.slice(0, idx) + TONE_MARKS[syl[idx]][tone - 1] + syl.slice(idx + 1);
+            }
+            return syl.replace(/v/g, 'ü');
+        }
+
+        // "nǐ" -> "ni", "lǜ" -> "lü" (removes tone marks, keeps the ü dots)
+        function stripTone(s) { return s.normalize('NFD').replace(/[̀́̄̌]/g, '').normalize('NFC'); }
+
+        // Normalise a pinyin string for comparison: lower case, no spaces or apostrophes.
+        function normPinyin(s) { return String(s || '').toLowerCase().normalize('NFC').replace(/[\s'’·-]/g, ''); }
+
+        // Per-character readings for the whole sentence (context helps characters with several readings).
+        function computeReadings(sentence) {
+            const opts = { type: 'all' };
+            const dict = pinyinPro.pinyin(sentence, { ...opts, toneSandhi: false });
+            const spokenItems = pinyinPro.pinyin(sentence, { ...opts, toneSandhi: true });
+            const out = [];
+            dict.forEach((item, k) => {
+                const chars = Array.from(item.origin);
+                chars.forEach(ch => {
+                    if (item.isZh && chars.length === 1) {
+                        const sp = spokenItems[k];
+                        out.push({ ch, zh: true, dict: item.pinyin, tone: item.num || 0, spoken: sp ? sp.pinyin : item.pinyin, spokenTone: sp ? (sp.num || 0) : (item.num || 0) });
+                    } else {
+                        out.push({ ch, zh: false });
+                    }
+                });
+            });
+            return out;
+        }
+
+        // Locate each Gemini word in the sentence (character positions) and apply in-word 3rd-tone sandhi.
+        function alignWords(sentenceChars, words, rd) {
+            let cursor = 0;
+            const spans = [];
+            words.forEach((w, wi) => {
+                const wc = Array.from(w.word);
+                for (let start = cursor; start + wc.length <= sentenceChars.length; start++) {
+                    if (wc.every((c, j) => sentenceChars[start + j] === c)) {
+                        spans.push({ wi, start, end: start + wc.length });
+                        cursor = start + wc.length;
+                        return;
+                    }
+                }
+            });
+            // 3rd + 3rd inside a word: the first is said as a 2nd tone (你好 nǐ hǎo -> ní hǎo).
+            spans.forEach(s => {
+                for (let p = s.start; p < s.end - 1; p++) {
+                    const a = rd[p], b = rd[p + 1];
+                    if (a.zh && b.zh && a.spokenTone === 3 && b.spokenTone === 3) {
+                        a.spoken = numToMarked(stripTone(a.dict) + '2');
+                        a.spokenTone = 2;
+                    }
+                }
+            });
+            return spans;
+        }
+
+        function wordInfo(wi) {
+            const w = currentAnalysis.words[wi];
+            const span = currentAnalysis._spans.find(s => s.wi === wi);
+            const chars = span ? readings.slice(span.start, span.end) : [];
+            const dict = chars.map(c => c.zh ? c.dict : c.ch).join(' ');
+            const spoken = chars.map(c => c.zh ? c.spoken : c.ch).join(' ');
+            // Warn only if Gemini's reading matches neither the dictionary nor the spoken tones.
+            const g = normPinyin(w.pinyin);
+            const mismatch = chars.length > 0 && !!g && g !== normPinyin(dict) && g !== normPinyin(spoken);
+            return { w, chars, dict: dict || w.pinyin, spoken, sandhi: spoken !== dict, mismatch };
+        }
+
+        // ---------- rendering ----------
+        function rubyChar(c, forCard) {
+            if (!c.zh) return escapeHtml(c.ch);
+            const color = TONE_COLORS[c.tone] || TONE_COLORS[0];
+            const changed = c.spoken !== c.dict;
+            const title = changed ? ` title="said as ${escapeHtml(c.spoken)}"` : '';
+            const mark = changed ? (forCard ? 'text-decoration:underline dotted;' : '') : '';
+            const cls = !forCard && changed ? ' class="sandhi"' : '';
+            return `<ruby style="color:${color};${mark}"${cls}${title}>${escapeHtml(c.ch)}<rt>${escapeHtml(c.dict)}</rt></ruby>`;
+        }
+
+        // Sentence as HTML. mode: 'app' (tappable words), 'card-back' (ruby), 'card-front' (plain, focus in bold).
+        function sentenceHtml(mode) {
+            const spans = currentAnalysis._spans;
+            let html = '';
+            for (let p = 0; p < readings.length;) {
+                const span = spans.find(s => s.start === p);
+                if (!span) { html += mode === 'card-front' ? escapeHtml(readings[p].ch) : rubyChar(readings[p], mode === 'card-back'); p++; continue; }
+                const chars = readings.slice(span.start, span.end);
+                const isFocus = span.wi === focusIndex;
+                if (mode === 'card-front') {
+                    const text = escapeHtml(chars.map(c => c.ch).join(''));
+                    html += isFocus ? `<b><u>${text}</u></b>` : text;
+                } else if (mode === 'card-back') {
+                    const inner = chars.map(c => rubyChar(c, true)).join('');
+                    html += isFocus ? `<span style="background:#fef3c7;border-radius:4px">${inner}</span>` : inner;
+                } else {
+                    html += `<button type="button" class="word-btn${isFocus ? ' focus' : ''}" onclick="setFocus(${span.wi})">${chars.map(c => rubyChar(c, false)).join('')}</button>`;
+                }
+                p = span.end;
+            }
+            return html;
+        }
+
+        function badge(text, cls) { return `<span class="inline-block text-[10px] font-bold rounded-full px-2 py-0.5 ${cls}">${escapeHtml(text)}</span>`; }
+
+        function wordCardHtml(wi) {
+            const { w, chars, dict, spoken, sandhi, mismatch } = wordInfo(wi);
+            const hanzi = chars.length ? chars.map(c => c.zh ? `<span style="color:${TONE_COLORS[c.tone] || TONE_COLORS[0]}">${escapeHtml(c.ch)}</span>` : escapeHtml(c.ch)).join('') : escapeHtml(w.word);
+            const badges = [
+                w.hsk ? badge(/^\d$/.test(w.hsk) ? `HSK ${w.hsk}` : w.hsk, 'bg-amber-100 text-amber-700') : '',
+                w.part_of_speech ? badge(w.part_of_speech, 'bg-slate-100 text-slate-500') : '',
+                w.register ? badge(w.register, 'bg-sky-100 text-sky-700') : '',
+                w.chengyu_story ? badge('成语', 'bg-rose-100 text-rose-700') : ''
+            ].join(' ');
+            const lines = [];
+            if (w.measure_word) lines.push(`Measure word: ${escapeHtml(w.measure_word)}`);
+            if (w.other_script && w.other_script !== w.word) lines.push(`${getScript() === 'traditional' ? 'Simplified' : 'Traditional'}: ${escapeHtml(w.other_script)}`);
+            if (sandhi) lines.push(`Said as: ${escapeHtml(spoken)}`);
+            if (w.characters?.length > 1) lines.push(w.characters.map(c => `${escapeHtml(c.char)} ${escapeHtml(c.meaning)}`).join(' · '));
+            if (w.chengyu_story) lines.push(escapeHtml(w.chengyu_story));
+            if (mismatch) lines.push(`<span class="text-amber-600">⚠ Gemini reads this as ${escapeHtml(w.pinyin)}. Check a dictionary.</span>`);
+            const isFocus = wi === focusIndex;
+            return `<li class="rounded-2xl p-3 ${isFocus ? 'bg-amber-50 ring-2 ring-amber-300' : 'bg-slate-50'}">
+                <button type="button" class="text-left w-full" onclick="setFocus(${wi})">
+                    <div class="flex items-baseline gap-2 flex-wrap"><span lang="zh" class="text-lg font-bold">${hanzi}</span><span class="text-slate-500">${escapeHtml(dict)}</span><span class="text-slate-300">→</span><span>${escapeHtml(w.meaning)}</span></div>
+                    ${badges.trim() ? `<div class="mt-1 space-x-1">${badges}</div>` : ''}
+                    ${lines.length ? `<div class="text-xs text-slate-500 mt-1 space-y-0.5">${lines.map(l => `<div>${l}</div>`).join('')}</div>` : ''}
+                </button>
+            </li>`;
+        }
+
+        function section(title, body) {
+            return `<div><div class="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 border-b pb-1">${title}</div>${body}</div>`;
+        }
+
+        function renderResult() {
+            const d = currentAnalysis;
+            document.getElementById('sentenceView').innerHTML = sentenceHtml('app');
+            const grammar = (d.grammar || []).filter(g => g && g.point);
+            const parts = [
+                `<div class="text-center">${d.other_script && d.other_script !== d.sentence ? `<div lang="zh" class="text-slate-400 text-sm mb-2">${escapeHtml(d.other_script)}</div>` : ''}<div class="text-base font-bold italic">"${escapeHtml(d.translation)}"</div></div>`,
+                section('Words', `<ul class="space-y-2">${d.words.map((_, wi) => wordCardHtml(wi)).join('')}</ul>`),
+                grammar.length ? section('Grammar', `<ul class="space-y-2">${grammar.map(g => `<li><span lang="zh" class="font-bold text-slate-700">${escapeHtml(g.point)}</span>: ${escapeHtml(g.explanation)}</li>`).join('')}</ul>`) : '',
+                d.regional_note ? section('Mainland / Taiwan', `<p>${escapeHtml(d.regional_note)}</p>`) : '',
+                d.slang_or_culture ? section('Notes', `<p>${escapeHtml(d.slang_or_culture)}</p>`) : ''
+            ];
+            document.getElementById('analysisContent').innerHTML = parts.join('');
+        }
+
+        function setFocus(wi) {
+            focusIndex = focusIndex === wi ? null : wi;
+            renderResult();
+            setAnkiButton('Add to Anki', false);
+        }
+
+        // ---------- Gemini ----------
+        function validateAnalysis(data) {
+            if (!data || typeof data !== 'object') return { valid: false, error: 'Empty response from API' };
+            if (typeof data.sentence !== 'string' || !data.sentence.trim()) return { valid: false, error: 'Invalid response: missing sentence' };
+            if (typeof data.translation !== 'string') return { valid: false, error: 'Invalid response: missing translation' };
+            if (!Array.isArray(data.words) || !data.words.length) return { valid: false, error: 'Invalid response: missing words' };
+            for (const w of data.words) {
+                if (!w || typeof w.word !== 'string' || typeof w.meaning !== 'string') return { valid: false, error: 'Invalid response: words must have word and meaning' };
+            }
+            if (data.grammar !== undefined && !Array.isArray(data.grammar)) return { valid: false, error: 'Invalid response: grammar must be an array' };
+            return { valid: true };
+        }
+
+        function parseAnalysis(text) {
+            const candidates = [];
+            try { candidates.push(JSON.parse(text.replace(/```json|```/g, '').trim())); } catch (e) {}
+            const match = text.match(/\{[\s\S]*\}/);
+            if (match) { try { candidates.push(JSON.parse(match[0])); } catch (e) {} }
+            if (!candidates.length) throw new Error('Could not read Gemini\'s response as JSON. Please try again.');
+            let lastError;
+            for (const c of candidates) {
+                const v = validateAnalysis(c);
+                if (v.valid) return c;
+                lastError = v.error;
+            }
+            throw new Error(lastError);
+        }
+
+        function describeApiError(status, body) {
+            let detail = '';
+            try { detail = JSON.parse(body)?.error?.message || ''; } catch (e) {}
+            if (status === 400 && /API key/i.test(detail)) return 'Invalid API key. Check it in Settings.';
+            if (status === 403) return 'API key rejected (403). Check it in Settings.';
+            if (status === 404) return `Model "${getModel()}" not found. Check the model name in Settings.`;
+            if (status === 429) return 'Rate limit reached. Wait a moment and try again.';
+            return `Gemini API error ${status}${detail ? ': ' + detail : ''}`;
+        }
+
+        async function mineSentence() {
+            const sentence = document.getElementById('sentenceInput').value.trim();
+            const apiKey = localStorage.getItem('gemini_api_key');
+            if (!sentence) return showToast('Please enter a sentence', 'bg-rose-500');
+            if (!/[㐀-鿿豈-﫿]/.test(sentence)) return showToast('That doesn\'t look like Chinese', 'bg-rose-500');
+            if (!apiKey) { openSettings(); return showToast('Missing API Key in Settings', 'bg-rose-500'); }
+
+            const btn = document.getElementById('mineBtn'), spinner = document.getElementById('btnSpinner'), text = document.getElementById('btnText');
+            btn.disabled = true; text.classList.add('hidden'); spinner.classList.remove('hidden');
+
+            try {
+                let res;
+                try {
+                    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(getModel())}:generateContent`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+                        body: JSON.stringify({
+                            contents: [{ parts: [{ text: buildPrompt(sentence, getScript()) }] }],
+                            generationConfig: { responseMimeType: 'application/json', responseSchema: RESPONSE_SCHEMA }
+                        })
+                    });
+                } catch (netErr) {
+                    throw new Error('Network error: could not reach Gemini. Check your connection.');
+                }
+
+                const responseText = await res.text();
+                if (!res.ok) {
+                    console.error('Gemini API error', res.status, responseText);
+                    throw new Error(describeApiError(res.status, responseText));
+                }
+
+                let data;
+                try { data = JSON.parse(responseText); } catch (e) { throw new Error('Gemini returned an unreadable response'); }
+                const analysisText = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('');
+                if (!analysisText) {
+                    const reason = data.promptFeedback?.blockReason || data.candidates?.[0]?.finishReason;
+                    throw new Error(reason ? `Gemini returned no answer (${reason})` : 'Gemini returned an empty response');
+                }
+
+                const analysis = parseAnalysis(analysisText);
+                analysis.sentence = analysis.sentence.trim();
+                readings = computeReadings(analysis.sentence);
+                analysis._spans = alignWords(readings.map(r => r.ch), analysis.words, readings);
+                currentAnalysis = analysis;
+                focusIndex = null;
+
+                renderResult();
+                setAnkiButton('Add to Anki', false);
+                document.getElementById('resultCard').classList.remove('hidden');
+                document.getElementById('resultCard').scrollIntoView({ behavior: 'smooth' });
+                showToast('Sentence Analyzed!', 'bg-red-600');
+            } catch (err) {
+                console.error(err);
+                showToast(err.message, 'bg-rose-500', 4000);
+            } finally {
+                btn.disabled = false; text.classList.remove('hidden'); spinner.classList.add('hidden');
+            }
+        }
+
+        // ---------- Anki ----------
+        function setAnkiButton(label, shared) {
+            const b = document.getElementById('ankiBtn');
+            b.textContent = label;
+            b.classList.toggle('bg-emerald-500', !shared);
+            b.classList.toggle('bg-emerald-700', shared);
+        }
+
+        function cardWordLine(wi, detailed) {
+            const { w, dict, spoken, sandhi } = wordInfo(wi);
+            let line = `<b>${escapeHtml(w.word)}</b> ${escapeHtml(dict)} — ${escapeHtml(w.meaning)}`;
+            if (!detailed) return line;
+            const extra = [];
+            if (w.hsk) extra.push(/^\d$/.test(w.hsk) ? `HSK ${escapeHtml(w.hsk)}` : escapeHtml(w.hsk));
+            if (w.part_of_speech) extra.push(escapeHtml(w.part_of_speech));
+            if (w.measure_word) extra.push(`measure word ${escapeHtml(w.measure_word)}`);
+            if (w.other_script && w.other_script !== w.word) extra.push(escapeHtml(w.other_script));
+            if (sandhi) extra.push(`said as ${escapeHtml(spoken)}`);
+            if (extra.length) line += `<br><i>${extra.join(' · ')}</i>`;
+            if (w.characters?.length > 1) line += `<br>${w.characters.map(c => `${escapeHtml(c.char)} ${escapeHtml(c.meaning)}`).join(' · ')}`;
+            if (w.chengyu_story) line += `<br>${escapeHtml(w.chengyu_story)}`;
+            return line;
+        }
+
+        // Front: characters only (focus word bold). Back: tone-coloured pinyin, translation, focus word, breakdown.
+        function buildCard() {
+            const d = currentAnalysis;
+            const front = sentenceHtml('card-front');
+            const lines = [`<div style="font-size:1.4em;line-height:2.4">${sentenceHtml('card-back')}</div>`, `<b>${escapeHtml(d.translation)}</b>`];
+            if (focusIndex !== null) lines.push('', '<b>Focus word</b>', cardWordLine(focusIndex, true));
+            lines.push('', '<b>Words</b>');
+            d.words.forEach((_, wi) => { if (wi !== focusIndex) lines.push('• ' + cardWordLine(wi, false)); });
+            const grammar = (d.grammar || []).filter(g => g && g.point);
+            if (grammar.length) {
+                lines.push('', '<b>Grammar</b>');
+                grammar.forEach(g => lines.push(`• ${escapeHtml(g.point)}: ${escapeHtml(g.explanation)}`));
+            }
+            if (d.other_script && d.other_script !== d.sentence) lines.push('', escapeHtml(d.other_script));
+            if (d.regional_note) lines.push('', '<b>Mainland / Taiwan</b>', escapeHtml(d.regional_note));
+            if (d.slang_or_culture) lines.push('', '<b>Notes</b>', escapeHtml(d.slang_or_culture));
+            return { front, back: lines.join('<br>') };
+        }
+
+        async function addToAnki() {
+            if (!currentAnalysis) return;
+            const { front, back } = buildCard();
+
+            if (!navigator.share) {
+                try {
+                    await navigator.clipboard.writeText(`${front}\n\n${back}`);
+                    showToast('Sharing not supported here. Card copied to clipboard.', 'bg-slate-900', 3000);
+                } catch (e) {
+                    showToast('Sharing not supported in this browser. Use Chrome on Android.', 'bg-rose-500', 3000);
+                }
+                return;
+            }
+
+            try {
+                await navigator.share({ title: front, text: back });
+            } catch (e) {
+                if (e.name === 'AbortError') showToast('Share cancelled', 'bg-slate-900');
+                else showToast(`Share failed: ${e.message}`, 'bg-rose-500', 3000);
+                return;
+            }
+
+            // The share sheet can't tell us whether AnkiDroid saved the card, so keep the result on screen.
+            setAnkiButton('Shared ✓ · Share again', true);
+            showToast('Sent. Save the card in AnkiDroid.', 'bg-green-600', 2500);
+        }
+
+        function clearResult() {
+            document.getElementById('resultCard').classList.add('hidden');
+            document.getElementById('sentenceInput').value = '';
+            currentAnalysis = null; readings = null; focusIndex = null;
+        }
+    </script>
+</body>
+</html>
