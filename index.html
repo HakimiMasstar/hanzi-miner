@@ -44,6 +44,7 @@
                 <span id="btnText">Analyze</span>
                 <div id="btnSpinner" class="loading-spinner ml-3 hidden"></div>
             </button>
+            <div id="errorBox" role="alert" class="hidden mt-3 rounded-2xl bg-rose-50 border border-rose-200 p-4 text-sm text-rose-700"></div>
         </div>
 
         <div id="resultCard" class="bg-white p-4 rounded-3xl shadow-sm border border-slate-100 hidden">
@@ -127,6 +128,7 @@
                 interpretation_note: { type: 'STRING' },
                 alternatives: {
                     type: 'ARRAY',
+                    maxItems: 3,
                     items: { type: 'OBJECT', properties: { sentence: { type: 'STRING' }, note: { type: 'STRING' } }, required: ['sentence'] }
                 },
                 other_script: { type: 'STRING' },
@@ -181,6 +183,9 @@ First turn the input into one Chinese sentence in ${learn} characters:
 - Pinyin with tones: write the characters those syllables and tones spell, choosing the most natural sentence.
 - Pinyin without tones: choose the most likely, natural sentence the syllables could spell. If other readings are plausible (e.g. 他/她, 买/卖, different words with the same syllables), list them in alternatives.
 - English or another language: translate it into natural, everyday Mandarin as a native speaker would say it. List other good ways to say it (more casual, more formal, regional) in alternatives.
+- A single word or syllable (e.g. "shi", "hao", "apple"): do not invent a sentence. Use the single most common word it can be (e.g. "shi" -> 是) as the "sentence", and give at most 3 other common words in alternatives. Never list more than 3 alternatives, even when many characters share the same sound.
+
+Keep the whole answer short and do not repeat yourself.
 
 Then analyze that Chinese sentence. Return JSON:
 - input_type: "hanzi", "pinyin" (has tone marks or numbers), "pinyin_toneless" or "english" (any non-Chinese language).
@@ -564,33 +569,63 @@ Then analyze that Chinese sentence. Return JSON:
             return `Gemini API error ${status}${detail ? ': ' + detail : ''}`;
         }
 
+        const REQUEST_TIMEOUT_MS = 60000;    // give up on Gemini after 60 s
+        const MAX_OUTPUT_TOKENS = 8192;      // stops a runaway reply from generating for minutes
+        let activeRequest = null;            // { controller, timedOut } while waiting for Gemini
+
+        // Errors stay on screen under the button until the next attempt (a toast is easy to miss).
+        function showError(msg) {
+            const box = document.getElementById('errorBox');
+            box.textContent = msg;
+            box.classList.toggle('hidden', !msg);
+        }
+
+        function setLoading(loading) {
+            const text = document.getElementById('btnText'), spinner = document.getElementById('btnSpinner');
+            text.textContent = loading ? 'Tap to cancel' : 'Analyze';
+            spinner.classList.toggle('hidden', !loading);
+            document.getElementById('mineBtn').classList.toggle('opacity-80', loading);
+        }
+
         async function mineSentence() {
+            // Tapping the button while a request is running cancels it.
+            if (activeRequest) { activeRequest.controller.abort(); return; }
+
             updateInputButtons();
+            showError('');
             const sentence = document.getElementById('sentenceInput').value.trim();
             const apiKey = localStorage.getItem('gemini_api_key');
             if (!sentence) return showToast('Please enter a sentence', 'bg-rose-500');
             if (getMode() === 'hanzi' && !HAN_RE.test(sentence)) return showToast('No Chinese characters found. Try Auto, Pinyin or English.', 'bg-rose-500', 3000);
             if (!apiKey) { openSettings(); return showToast('Missing API Key in Settings', 'bg-rose-500'); }
 
-            const btn = document.getElementById('mineBtn'), spinner = document.getElementById('btnSpinner'), text = document.getElementById('btnText');
-            btn.disabled = true; text.classList.add('hidden'); spinner.classList.remove('hidden');
+            const request = { controller: new AbortController(), timedOut: false };
+            activeRequest = request;
+            const timer = setTimeout(() => { request.timedOut = true; request.controller.abort(); }, REQUEST_TIMEOUT_MS);
+            setLoading(true);
 
             try {
-                let res;
+                let res, responseText;
                 try {
                     res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(getModel())}:generateContent`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                         body: JSON.stringify({
                             contents: [{ parts: [{ text: buildPrompt(sentence, getScript(), getMode()) }] }],
-                            generationConfig: { responseMimeType: 'application/json', responseSchema: RESPONSE_SCHEMA }
-                        })
+                            generationConfig: { responseMimeType: 'application/json', responseSchema: RESPONSE_SCHEMA, maxOutputTokens: MAX_OUTPUT_TOKENS }
+                        }),
+                        signal: request.controller.signal
                     });
+                    responseText = await res.text();
                 } catch (netErr) {
+                    if (netErr.name === 'AbortError') {
+                        throw new Error(request.timedOut
+                            ? `Gemini took longer than ${REQUEST_TIMEOUT_MS / 1000} s. Try again, or make the input more specific (add tones or more words).`
+                            : 'Cancelled');
+                    }
                     throw new Error('Network error: could not reach Gemini. Check your connection.');
                 }
 
-                const responseText = await res.text();
                 if (!res.ok) {
                     console.error('Gemini API error', res.status, responseText);
                     throw new Error(describeApiError(res.status, responseText));
@@ -598,9 +633,13 @@ Then analyze that Chinese sentence. Return JSON:
 
                 let data;
                 try { data = JSON.parse(responseText); } catch (e) { throw new Error('Gemini returned an unreadable response'); }
+                const finishReason = data.candidates?.[0]?.finishReason;
                 const analysisText = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('');
+                if (finishReason === 'MAX_TOKENS') {
+                    throw new Error('Gemini\'s answer was too long and got cut off. Try again, or make the input more specific (add tones or more words).');
+                }
                 if (!analysisText) {
-                    const reason = data.promptFeedback?.blockReason || data.candidates?.[0]?.finishReason;
+                    const reason = data.promptFeedback?.blockReason || finishReason;
                     throw new Error(reason ? `Gemini returned no answer (${reason})` : 'Gemini returned an empty response');
                 }
 
@@ -624,9 +663,12 @@ Then analyze that Chinese sentence. Return JSON:
                 showToast('Sentence Analyzed!', 'bg-red-600');
             } catch (err) {
                 console.error(err);
-                showToast(err.message, 'bg-rose-500', 4000);
+                if (err.message === 'Cancelled') showToast('Cancelled', 'bg-slate-900');
+                else { showError(err.message); if (navigator.vibrate) navigator.vibrate([30, 60, 30]); }
             } finally {
-                btn.disabled = false; text.classList.remove('hidden'); spinner.classList.add('hidden');
+                clearTimeout(timer);
+                activeRequest = null;
+                setLoading(false);
             }
         }
 
@@ -711,6 +753,7 @@ Then analyze that Chinese sentence. Return JSON:
             document.getElementById('actionBar').classList.add('hidden');
             document.body.classList.remove('has-actions');
             currentAnalysis = null; readings = null; focusIndex = null;
+            showError('');
             clearInput();
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -760,7 +803,7 @@ Then analyze that Chinese sentence. Return JSON:
             input.addEventListener('keydown', e => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
                     e.preventDefault();
-                    mineSentence();
+                    if (!activeRequest) mineSentence();   // Enter never cancels; only the button does
                 }
             });
         })();
