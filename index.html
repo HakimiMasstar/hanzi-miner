@@ -103,7 +103,8 @@
                         <option value="off">Off</option>
                     </select>
                 </div>
-                <button type="button" onclick="saveSettings()" class="w-full bg-slate-900 text-white font-bold py-4 rounded-xl mt-2 mb-4 active:scale-95 transition">Save Configuration</button>
+                <button type="button" onclick="saveSettings()" class="w-full bg-slate-900 text-white font-bold py-4 rounded-xl mt-2 active:scale-95 transition">Save Configuration</button>
+                <p class="text-center text-xs text-slate-400 mb-4">Hanzi Miner · version <span id="appVersion"></span></p>
             </div>
         </div>
     </div>
@@ -111,6 +112,7 @@
     <div id="toast" role="status" aria-live="polite" class="toast-pos fixed left-1/2 -translate-x-1/2 px-6 py-3 rounded-2xl text-white font-bold text-sm shadow-2xl transition-all opacity-0 z-[60] scale-90 text-center min-w-[200px] max-w-[90vw] pointer-events-none"></div>
 
 <script>
+        const APP_VERSION = '2026.12.14-2';   // bump on each release; shown in Settings
         const DEFAULT_MODEL = 'gemini-3-flash-preview';
         // Tone colours (1 red, 2 green, 3 blue, 4 purple, neutral grey), inline so they survive into Anki.
         const TONE_COLORS = { 1: '#e11d48', 2: '#16a34a', 3: '#2563eb', 4: '#9333ea', 0: '#64748b' };
@@ -253,6 +255,7 @@ Then analyze that Chinese sentence. Return JSON:
             document.getElementById('modelInput').value = getModel();
             document.getElementById('scriptInput').value = getScript();
             document.getElementById('cardPinyinInput').value = getCardPinyin();
+            document.getElementById('appVersion').textContent = APP_VERSION;
             setMode(getMode());
             if (localStorage.getItem('hanzi_hide_pinyin') === '1') setPinyinHidden(true);
             updateInputButtons();
@@ -692,7 +695,31 @@ Then analyze that Chinese sentence. Return JSON:
 
         // Pinyin, word positions and tone changes for one analysis, plus the parts of the sentence that
         // no word in Gemini's list covers (Gemini sometimes skips or repeats words).
+        // Gemini sometimes writes the rest of its JSON (or notes to itself) inside one text field.
+        // Find such fields, remove them, and report that the answer was garbled.
+        const JSONISH_RE = /"[a-z_]{3,}"\s*:\s*["\[{]/;
+        function removeGarbledFields(analysis) {
+            let garbled = false;
+            const check = (obj, key, maxLen) => {
+                const v = obj[key];
+                if (typeof v === 'string' && (JSONISH_RE.test(v) || v.length > maxLen)) { delete obj[key]; garbled = true; }
+            };
+            ['translation', 'interpretation_note', 'other_script', 'regional_note', 'slang_or_culture'].forEach(k => check(analysis, k, 1500));
+            analysis.words.forEach(w => {
+                ['pinyin', 'meaning', 'part_of_speech', 'measure_word', 'other_script', 'chengyu_story', 'register', 'hsk'].forEach(k => check(w, k, 600));
+                if (Array.isArray(w.characters)) w.characters = w.characters.filter(c => c && !JSONISH_RE.test(c.meaning || ''));
+            });
+            if (Array.isArray(analysis.grammar)) {
+                const before = analysis.grammar.length;
+                analysis.grammar = analysis.grammar.filter(g => g && !JSONISH_RE.test((g.point || '') + (g.explanation || '')));
+                if (analysis.grammar.length !== before) garbled = true;
+            }
+            if (!analysis.translation) analysis.translation = '';
+            return garbled;
+        }
+
         function prepareAnalysis(analysis) {
+            const garbled = removeGarbledFields(analysis);
             const REGISTERS = ['written', 'spoken', 'formal', 'slang', 'internet slang'];
             analysis.words.forEach(w => {
                 if (w.register && !REGISTERS.includes(w.register)) delete w.register;
@@ -711,7 +738,10 @@ Then analyze that Chinese sentence. Return JSON:
             });
             if (run) missing.push(run);
             analysis._missing = missing;
-            return { analysis, rd, missingChars: missing.join('').length };
+            analysis._garbled = garbled;
+            const missingChars = missing.join('').length;
+            // Lower is better: a garbled answer counts as worse than one that only skipped a few characters.
+            return { analysis, rd, missingChars, garbled, score: missingChars + (garbled ? 100 : 0) };
         }
 
         async function mineSentence() {
@@ -734,13 +764,15 @@ Then analyze that Chinese sentence. Return JSON:
             try {
                 let result = prepareAnalysis(await requestAnalysis(sentence, apiKey, request));
 
-                // If Gemini left words out, ask once more and keep whichever answer covers more of the sentence.
-                if (result.missingChars > 0) {
-                    showToast('Some words were missing. Asking Gemini again…', 'bg-slate-900', 3000);
-                    const note = `\n\nImportant: a previous answer left these parts of the sentence out of "words": ${result.analysis._missing.join(', ')}. Make sure every character of the sentence is in exactly one word.`;
+                // If Gemini left words out or garbled a field, ask once more and keep the better answer.
+                if (result.score > 0) {
+                    showToast('Gemini\'s answer was incomplete. Asking again…', 'bg-slate-900', 3000);
+                    let note = '\n\nImportant, a previous answer had problems:';
+                    if (result.missingChars) note += `\n- It left these parts of the sentence out of "words": ${result.analysis._missing.join(', ')}. Make sure every character of the sentence is in exactly one word.`;
+                    if (result.garbled) note += '\n- It wrote JSON or notes inside a text field. Each field must hold only its own short value.';
                     try {
                         const second = prepareAnalysis(await requestAnalysis(sentence, apiKey, request, note));
-                        if (second.missingChars < result.missingChars) result = second;
+                        if (second.score < result.score) result = second;
                     } catch (retryErr) {
                         if (retryErr.message === 'Cancelled') throw retryErr;
                         console.warn('Retry failed, keeping the first answer:', retryErr);
