@@ -44,7 +44,7 @@
                 <span id="btnText">Analyze</span>
                 <div id="btnSpinner" class="loading-spinner ml-3 hidden"></div>
             </button>
-            <div id="errorBox" role="alert" class="hidden mt-3 rounded-2xl bg-rose-50 border border-rose-200 p-4 text-sm text-rose-700"></div>
+            <div id="errorBox" role="alert" class="hidden mt-3 rounded-2xl bg-rose-50 border border-rose-200 p-4 text-sm text-rose-700 whitespace-pre-line break-words select-text"></div>
         </div>
 
         <div id="resultCard" class="bg-white p-4 rounded-3xl shadow-sm border border-slate-100 hidden">
@@ -559,14 +559,33 @@ Then analyze that Chinese sentence. Return JSON:
             throw new Error(lastError);
         }
 
+        // A short plain-language hint, then Gemini's own error message word for word.
         function describeApiError(status, body) {
-            let detail = '';
-            try { detail = JSON.parse(body)?.error?.message || ''; } catch (e) {}
-            if (status === 400 && /API key/i.test(detail)) return 'Invalid API key. Check it in Settings.';
-            if (status === 403) return 'API key rejected (403). Check it in Settings.';
-            if (status === 404) return `Model "${getModel()}" not found. Check the model name in Settings.`;
-            if (status === 429) return 'Rate limit reached. Wait a moment and try again.';
-            return `Gemini API error ${status}${detail ? ': ' + detail : ''}`;
+            let err = {};
+            try { err = JSON.parse(body)?.error || {}; } catch (e) {}
+            const message = (err.message || String(body || '').slice(0, 500) || '(no message)').trim();
+            const details = Array.isArray(err.details) ? err.details : [];
+            const retry = details.find(d => String(d['@type'] || '').endsWith('RetryInfo'))?.retryDelay;
+            const model = getModel();
+
+            let hint;
+            if (/deprecat|no longer (available|supported)|retired|discontinued|shut ?down/i.test(message)) {
+                hint = `The model "${model}" is deprecated or retired. Change the model name in Settings.`;
+            } else if (status === 429) {
+                hint = 'Gemini usage limit reached (rate limit or quota).' + (retry ? ` Try again in ${retry}.` : ' Wait a bit and try again, or check your quota in Google AI Studio.');
+            } else if (status === 404) {
+                hint = `The model "${model}" was not found. It may have been renamed or retired: change the model name in Settings.`;
+            } else if (status === 400 && /api key/i.test(message)) {
+                hint = 'Your Gemini API key is not valid. Check it in Settings.';
+            } else if (status === 401 || status === 403) {
+                hint = 'Your Gemini API key is not allowed to do this. Check it in Settings.';
+            } else if (status >= 500) {
+                hint = 'Gemini is having problems right now. Try again shortly.';
+            } else {
+                hint = 'Gemini returned an error.';
+            }
+            const code = [status, err.status].filter(Boolean).join(' ');
+            return `${hint}\n\nGemini said (${code}):\n${message}`;
         }
 
         const REQUEST_TIMEOUT_MS = 60000;    // give up on Gemini after 60 s
