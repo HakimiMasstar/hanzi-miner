@@ -142,7 +142,7 @@
                             pinyin: { type: 'STRING' },
                             meaning: { type: 'STRING' },
                             part_of_speech: { type: 'STRING' },
-                            hsk: { type: 'STRING' },
+                            hsk: { type: 'STRING', enum: ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'beyond'] },
                             measure_word: { type: 'STRING' },
                             other_script: { type: 'STRING' },
                             characters: {
@@ -150,7 +150,7 @@
                                 items: { type: 'OBJECT', properties: { char: { type: 'STRING' }, meaning: { type: 'STRING' } }, required: ['char', 'meaning'] }
                             },
                             chengyu_story: { type: 'STRING' },
-                            register: { type: 'STRING' }
+                            register: { type: 'STRING', enum: ['written', 'spoken', 'formal', 'slang', 'internet slang'] }
                         },
                         required: ['word', 'pinyin', 'meaning']
                     }
@@ -164,6 +164,16 @@
             },
             required: ['input_type', 'sentence', 'translation', 'words']
         };
+
+        // Gemini writes JSON fields in alphabetical order unless told otherwise, which would make it write a
+        // word's details before the word itself ("characters" ... "word"). Ask for the order listed above.
+        (function addPropertyOrdering(schema) {
+            if (schema.type === 'OBJECT' && schema.properties) {
+                schema.propertyOrdering = Object.keys(schema.properties);
+                Object.values(schema.properties).forEach(addPropertyOrdering);
+            }
+            if (schema.items) addPropertyOrdering(schema.items);
+        })(RESPONSE_SCHEMA);
 
         const MODE_HINTS = {
             auto: 'Work out whether the input is Chinese characters, pinyin with tones (marks or numbers), pinyin without tones, or English.',
@@ -185,7 +195,7 @@ First turn the input into one Chinese sentence in ${learn} characters:
 - English or another language: translate it into natural, everyday Mandarin as a native speaker would say it. List other good ways to say it (more casual, more formal, regional) in alternatives.
 - A single word or syllable (e.g. "shi", "hao", "apple"): do not invent a sentence. Use the single most common word it can be (e.g. "shi" -> 是) as the "sentence", and give at most 3 other common words in alternatives. Never list more than 3 alternatives, even when many characters share the same sound.
 
-Keep the whole answer short and do not repeat yourself.
+Keep the whole answer short and do not repeat yourself. Every field holds only its answer: never write reasoning, plans or notes to yourself in any field.
 
 Then analyze that Chinese sentence. Return JSON:
 - input_type: "hanzi", "pinyin" (has tone marks or numbers), "pinyin_toneless" or "english" (any non-Chinese language).
@@ -194,17 +204,17 @@ Then analyze that Chinese sentence. Return JSON:
 - alternatives: up to 3 other Chinese sentences in ${learn} characters, each with a short English note on how it differs; [] for Chinese-character input or when there is no real alternative.
 - other_script: the same sentence in ${other} characters.
 - translation: natural English.
-- words: split the sentence into words, in order, exactly as they appear in "sentence" (Chinese has no spaces: group characters into dictionary words, e.g. 学习 is one word). Leave out punctuation. Concatenating all words should give the sentence minus punctuation. For each word:
+- words: split the sentence into words, in order, exactly as they appear in "sentence" (Chinese has no spaces: group characters into dictionary words, e.g. 学习 is one word). Leave out punctuation. Concatenating all words must give the sentence minus punctuation: every character in exactly one word, none skipped, none repeated (list a word twice only if it appears twice). For each word:
   - word: the word as written in "sentence".
   - pinyin: one syllable per character, separated by spaces, with tone marks, using the reading correct in this sentence (watch characters with several readings, e.g. 行, 了, 长, 得, 还) and dictionary tones (do not apply tone sandhi). Neutral tone without a mark.
   - meaning: English meaning in this sentence.
   - part_of_speech: e.g. noun, verb, adjective, particle, measure word.
-  - hsk: HSK 3.0 level "1" to "9", or "beyond" if not in HSK.
+  - hsk: HSK 3.0 level "1" to "9", or "beyond" if not in HSK. Leave it out for names and punctuation-like particles you are unsure of.
   - measure_word: for nouns, the usual measure word with pinyin, e.g. "本 (běn)"; otherwise "".
   - other_script: the word in ${other} characters if different, else "".
   - characters: for words of 2+ characters, each character with its own short meaning; else [].
   - chengyu_story: if the word is a 成语 or set idiom, its literal meaning and origin in one or two sentences; else "".
-  - register: "written", "spoken", "slang", "internet slang" or "formal" when notable; else "".
+  - register: only when notable, one of "written", "spoken", "formal", "slang", "internet slang"; otherwise leave it out.
 - grammar: the key grammar points (particles such as 了, 的/地/得, 吧, 呢, 着, 过; structures such as 把, 被, 是…的, complements), each with point and explanation.
 - regional_note: mainland vs Taiwan differences in wording or pronunciation, if any; else "".
 - slang_or_culture: slang or cultural notes, else "".`;
@@ -305,6 +315,16 @@ Then analyze that Chinese sentence. Return JSON:
             return syl.replace(/v/g, 'ü');
         }
 
+        // Tone number of a marked syllable: "mā" 1, "má" 2, "mǎ" 3, "mà" 4, "ma" 0
+        function toneOf(syl) {
+            const d = syl.normalize('NFD');
+            if (d.includes('\u0304')) return 1;
+            if (d.includes('\u0301')) return 2;
+            if (d.includes('\u030c')) return 3;
+            if (d.includes('\u0300')) return 4;
+            return 0;
+        }
+
         // "nǐ" -> "ni", "lǜ" -> "lü" (removes tone marks, keeps the ü dots)
         function stripTone(s) { return s.normalize('NFD').replace(/[̀́̄̌]/g, '').normalize('NFC'); }
 
@@ -322,7 +342,7 @@ Then analyze that Chinese sentence. Return JSON:
                 chars.forEach(ch => {
                     if (item.isZh && chars.length === 1) {
                         const sp = spokenItems[k];
-                        out.push({ ch, zh: true, dict: item.pinyin, tone: item.num || 0, spoken: sp ? sp.pinyin : item.pinyin, spokenTone: sp ? (sp.num || 0) : (item.num || 0) });
+                        out.push({ ch, zh: true, dict: item.pinyin, tone: item.num || 0, spoken: sp ? sp.pinyin : item.pinyin, spokenTone: sp ? (sp.num || 0) : (item.num || 0), poly: item.polyphonic || [] });
                     } else {
                         out.push({ ch, zh: false });
                     }
@@ -344,6 +364,21 @@ Then analyze that Chinese sentence. Return JSON:
                         return;
                     }
                 }
+            });
+            // Characters with several readings (得 dé/de/děi, 行 xíng/háng…): the library sometimes picks the wrong
+            // one. If Gemini's reading for the character is one of its known readings, use Gemini's, since it
+            // reads the whole sentence in context.
+            spans.forEach(s => {
+                const syls = String(words[s.wi].pinyin || '').trim().toLowerCase().normalize('NFC').split(/\s+/);
+                if (syls.length !== s.end - s.start) return;
+                syls.forEach((syl, j) => {
+                    const c = rd[s.start + j];
+                    if (!c.zh || syl === c.dict || c.poly.length < 2 || !c.poly.includes(syl)) return;
+                    const tone = toneOf(syl);
+                    c.dict = syl; c.tone = tone;
+                    if (!['一', '不'].includes(c.ch)) { c.spoken = syl; c.spokenTone = tone; }
+                    c.fromGemini = true;
+                });
             });
             // 3rd + 3rd inside a word: the first is said as a 2nd tone (你好 nǐ hǎo -> ní hǎo).
             spans.forEach(s => {
@@ -379,6 +414,10 @@ Then analyze that Chinese sentence. Return JSON:
 
         function toneChanges() { return readings ? readings.filter(c => c.reason) : []; }
         function toneChangeText(c) { return `${c.ch} ${c.dict} → ${c.spoken}: ${c.reason}`; }
+
+        // Words Gemini listed that were found in the sentence, in sentence order. Repeated or stray entries
+        // (not found in the sentence) are left out.
+        function sentenceWordIndexes() { return currentAnalysis._spans.map(sp => sp.wi); }
 
         function wordInfo(wi) {
             const w = currentAnalysis.words[wi];
@@ -516,7 +555,8 @@ Then analyze that Chinese sentence. Return JSON:
             const parts = [
                 `<div class="text-center">${d.other_script && d.other_script !== d.sentence ? `<div lang="zh" class="text-slate-400 text-sm mb-2">${escapeHtml(d.other_script)}</div>` : ''}<div class="text-base font-bold italic">"${escapeHtml(d.translation)}"</div></div>`,
                 toneChanges().length ? section('Tone changes', `<p class="text-xs text-slate-400 mb-2">Pinyin shows dictionary tones. These are said differently here:</p><ul class="space-y-1">${toneChanges().map(c => `<li><span lang="zh" class="font-bold">${escapeHtml(c.ch)}</span> ${escapeHtml(c.dict)} → <b>${escapeHtml(c.spoken)}</b>: ${escapeHtml(c.reason)}</li>`).join('')}</ul>`) : '',
-                section('Words', `<ul class="space-y-2">${d.words.map((_, wi) => wordCardHtml(wi)).join('')}</ul>`),
+                d._missing?.length ? `<div class="rounded-2xl bg-amber-50 border border-amber-200 p-3 text-amber-800 text-sm">Gemini skipped part of the sentence: <span lang="zh" class="font-bold">${d._missing.map(escapeHtml).join(' · ')}</span>. Tap Analyze to try again.</div>` : '',
+                section('Words', `<ul class="space-y-2">${sentenceWordIndexes().map(wordCardHtml).join('')}</ul>`),
                 grammar.length ? section('Grammar', `<ul class="space-y-2">${grammar.map(g => `<li><span lang="zh" class="font-bold text-slate-700">${escapeHtml(g.point)}</span>: ${escapeHtml(g.explanation)}</li>`).join('')}</ul>`) : '',
                 d.regional_note ? section('Mainland / Taiwan', `<p>${escapeHtml(d.regional_note)}</p>`) : '',
                 d.slang_or_culture ? section('Notes', `<p>${escapeHtml(d.slang_or_culture)}</p>`) : ''
@@ -606,6 +646,74 @@ Then analyze that Chinese sentence. Return JSON:
             document.getElementById('mineBtn').classList.toggle('opacity-80', loading);
         }
 
+        // One call to Gemini. Returns the parsed, validated analysis or throws an Error with a readable message.
+        async function requestAnalysis(input, apiKey, request, extraInstruction = '') {
+            let res, responseText;
+            try {
+                res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(getModel())}:generateContent`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: buildPrompt(input, getScript(), getMode()) + extraInstruction }] }],
+                        generationConfig: { responseMimeType: 'application/json', responseSchema: RESPONSE_SCHEMA, maxOutputTokens: MAX_OUTPUT_TOKENS }
+                    }),
+                    signal: request.controller.signal
+                });
+                responseText = await res.text();
+            } catch (netErr) {
+                if (netErr.name === 'AbortError') {
+                    throw new Error(request.timedOut
+                        ? `Gemini took longer than ${REQUEST_TIMEOUT_MS / 1000} s. Try again, or make the input more specific (add tones or more words).`
+                        : 'Cancelled');
+                }
+                throw new Error('Network error: could not reach Gemini. Check your connection.');
+            }
+
+            if (!res.ok) {
+                console.error('Gemini API error', res.status, responseText);
+                throw new Error(describeApiError(res.status, responseText));
+            }
+
+            let data;
+            try { data = JSON.parse(responseText); } catch (e) { throw new Error('Gemini returned an unreadable response'); }
+            const finishReason = data.candidates?.[0]?.finishReason;
+            const analysisText = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('');
+            if (finishReason === 'MAX_TOKENS') {
+                throw new Error('Gemini\'s answer was too long and got cut off. Try again, or make the input more specific (add tones or more words).');
+            }
+            if (!analysisText) {
+                const reason = data.promptFeedback?.blockReason || finishReason;
+                throw new Error(reason ? `Gemini returned no answer (${reason})` : 'Gemini returned an empty response');
+            }
+            const analysis = parseAnalysis(analysisText);
+            analysis.sentence = analysis.sentence.trim();
+            return analysis;
+        }
+
+        // Pinyin, word positions and tone changes for one analysis, plus the parts of the sentence that
+        // no word in Gemini's list covers (Gemini sometimes skips or repeats words).
+        function prepareAnalysis(analysis) {
+            const REGISTERS = ['written', 'spoken', 'formal', 'slang', 'internet slang'];
+            analysis.words.forEach(w => {
+                if (w.register && !REGISTERS.includes(w.register)) delete w.register;
+                if (w.hsk && !/^([1-9]|beyond)$/.test(w.hsk)) delete w.hsk;
+            });
+            const rd = computeReadings(analysis.sentence);
+            analysis._spans = alignWords(rd.map(r => r.ch), analysis.words, rd);
+            annotateToneChanges(rd);
+            const covered = new Set();
+            analysis._spans.forEach(sp => { for (let p = sp.start; p < sp.end; p++) covered.add(p); });
+            const missing = [];
+            let run = '';
+            rd.forEach((c, p) => {
+                if (c.zh && !covered.has(p)) run += c.ch;
+                else if (run && (covered.has(p) || !c.zh)) { missing.push(run); run = ''; }
+            });
+            if (run) missing.push(run);
+            analysis._missing = missing;
+            return { analysis, rd, missingChars: missing.join('').length };
+        }
+
         async function mineSentence() {
             // Tapping the button while a request is running cancels it.
             if (activeRequest) { activeRequest.controller.abort(); return; }
@@ -624,50 +732,24 @@ Then analyze that Chinese sentence. Return JSON:
             setLoading(true);
 
             try {
-                let res, responseText;
-                try {
-                    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(getModel())}:generateContent`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-                        body: JSON.stringify({
-                            contents: [{ parts: [{ text: buildPrompt(sentence, getScript(), getMode()) }] }],
-                            generationConfig: { responseMimeType: 'application/json', responseSchema: RESPONSE_SCHEMA, maxOutputTokens: MAX_OUTPUT_TOKENS }
-                        }),
-                        signal: request.controller.signal
-                    });
-                    responseText = await res.text();
-                } catch (netErr) {
-                    if (netErr.name === 'AbortError') {
-                        throw new Error(request.timedOut
-                            ? `Gemini took longer than ${REQUEST_TIMEOUT_MS / 1000} s. Try again, or make the input more specific (add tones or more words).`
-                            : 'Cancelled');
+                let result = prepareAnalysis(await requestAnalysis(sentence, apiKey, request));
+
+                // If Gemini left words out, ask once more and keep whichever answer covers more of the sentence.
+                if (result.missingChars > 0) {
+                    showToast('Some words were missing. Asking Gemini again…', 'bg-slate-900', 3000);
+                    const note = `\n\nImportant: a previous answer left these parts of the sentence out of "words": ${result.analysis._missing.join(', ')}. Make sure every character of the sentence is in exactly one word.`;
+                    try {
+                        const second = prepareAnalysis(await requestAnalysis(sentence, apiKey, request, note));
+                        if (second.missingChars < result.missingChars) result = second;
+                    } catch (retryErr) {
+                        if (retryErr.message === 'Cancelled') throw retryErr;
+                        console.warn('Retry failed, keeping the first answer:', retryErr);
                     }
-                    throw new Error('Network error: could not reach Gemini. Check your connection.');
                 }
 
-                if (!res.ok) {
-                    console.error('Gemini API error', res.status, responseText);
-                    throw new Error(describeApiError(res.status, responseText));
-                }
-
-                let data;
-                try { data = JSON.parse(responseText); } catch (e) { throw new Error('Gemini returned an unreadable response'); }
-                const finishReason = data.candidates?.[0]?.finishReason;
-                const analysisText = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('');
-                if (finishReason === 'MAX_TOKENS') {
-                    throw new Error('Gemini\'s answer was too long and got cut off. Try again, or make the input more specific (add tones or more words).');
-                }
-                if (!analysisText) {
-                    const reason = data.promptFeedback?.blockReason || finishReason;
-                    throw new Error(reason ? `Gemini returned no answer (${reason})` : 'Gemini returned an empty response');
-                }
-
-                const analysis = parseAnalysis(analysisText);
-                analysis.sentence = analysis.sentence.trim();
+                const analysis = result.analysis;
                 analysis._input = sentence;
-                readings = computeReadings(analysis.sentence);
-                analysis._spans = alignWords(readings.map(r => r.ch), analysis.words, readings);
-                annotateToneChanges(readings);
+                readings = result.rd;
                 currentAnalysis = analysis;
                 focusIndex = null;
 
@@ -679,7 +761,7 @@ Then analyze that Chinese sentence. Return JSON:
                 document.body.classList.add('has-actions');
                 if (navigator.vibrate) navigator.vibrate(15);
                 document.getElementById('resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
-                showToast('Sentence Analyzed!', 'bg-red-600');
+                showToast(analysis._missing.length ? 'Analyzed, but some words are missing' : 'Sentence Analyzed!', analysis._missing.length ? 'bg-amber-600' : 'bg-red-600');
             } catch (err) {
                 console.error(err);
                 if (err.message === 'Cancelled') showToast('Cancelled', 'bg-slate-900');
@@ -726,7 +808,7 @@ Then analyze that Chinese sentence. Return JSON:
                 toneChanges().forEach(c => lines.push(`• ${escapeHtml(c.ch)} ${escapeHtml(c.dict)} → <b>${escapeHtml(c.spoken)}</b>: ${escapeHtml(c.reason)}`));
             }
             lines.push('', '<b>Words</b>');
-            d.words.forEach((_, wi) => { if (wi !== focusIndex) lines.push('• ' + cardWordLine(wi, false)); });
+            sentenceWordIndexes().forEach(wi => { if (wi !== focusIndex) lines.push('• ' + cardWordLine(wi, false)); });
             const grammar = (d.grammar || []).filter(g => g && g.point);
             if (grammar.length) {
                 lines.push('', '<b>Grammar</b>');
