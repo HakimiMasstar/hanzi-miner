@@ -27,7 +27,13 @@
 
     <main class="flex-grow p-4 max-w-lg mx-auto w-full space-y-4">
         <div class="bg-white p-5 rounded-3xl shadow-sm border border-slate-100">
-            <textarea id="sentenceInput" lang="zh" class="w-full p-4 bg-slate-50 border-none rounded-2xl focus:ring-2 focus:ring-red-500 outline-none text-lg" rows="3" placeholder="Paste Chinese sentence here..."></textarea>
+            <div id="modePicker" class="flex gap-1 bg-slate-100 rounded-full p-1 mb-3 text-xs font-bold" role="radiogroup" aria-label="Input type">
+                <button type="button" data-mode="auto" onclick="setMode('auto')" class="mode-btn flex-1 rounded-full py-2">Auto</button>
+                <button type="button" data-mode="hanzi" onclick="setMode('hanzi')" class="mode-btn flex-1 rounded-full py-2">汉字</button>
+                <button type="button" data-mode="pinyin" onclick="setMode('pinyin')" class="mode-btn flex-1 rounded-full py-2">Pinyin</button>
+                <button type="button" data-mode="english" onclick="setMode('english')" class="mode-btn flex-1 rounded-full py-2">English</button>
+            </div>
+            <textarea id="sentenceInput" class="w-full p-4 bg-slate-50 border-none rounded-2xl focus:ring-2 focus:ring-red-500 outline-none text-lg" rows="3" placeholder="Chinese, pinyin (tones optional) or English..."></textarea>
             <button id="mineBtn" type="button" onclick="mineSentence()" class="w-full mt-4 bg-red-600 text-white font-bold py-4 rounded-2xl flex justify-center items-center shadow-lg shadow-red-100 active:scale-95 transition disabled:opacity-70">
                 <span id="btnText">Analyze</span>
                 <div id="btnSpinner" class="loading-spinner ml-3 hidden"></div>
@@ -35,6 +41,7 @@
         </div>
 
         <div id="resultCard" class="bg-white p-4 rounded-3xl shadow-sm border border-slate-100 hidden">
+            <div id="inputNote" class="hidden mb-3 rounded-2xl bg-slate-50 p-3 text-xs text-slate-500"></div>
             <div class="flex justify-end mb-2">
                 <button id="pinyinToggle" type="button" onclick="togglePinyin()" class="text-xs font-bold text-slate-500 bg-slate-100 rounded-full px-3 py-1">Hide pinyin</button>
             </div>
@@ -96,7 +103,13 @@
         const RESPONSE_SCHEMA = {
             type: 'OBJECT',
             properties: {
+                input_type: { type: 'STRING', enum: ['hanzi', 'pinyin', 'pinyin_toneless', 'english'] },
                 sentence: { type: 'STRING' },
+                interpretation_note: { type: 'STRING' },
+                alternatives: {
+                    type: 'ARRAY',
+                    items: { type: 'OBJECT', properties: { sentence: { type: 'STRING' }, note: { type: 'STRING' } }, required: ['sentence'] }
+                },
                 other_script: { type: 'STRING' },
                 translation: { type: 'STRING' },
                 words: {
@@ -128,16 +141,33 @@
                 regional_note: { type: 'STRING' },
                 slang_or_culture: { type: 'STRING' }
             },
-            required: ['sentence', 'translation', 'words']
+            required: ['input_type', 'sentence', 'translation', 'words']
         };
 
-        function buildPrompt(sentence, script) {
+        const MODE_HINTS = {
+            auto: 'Work out whether the input is Chinese characters, pinyin with tones (marks or numbers), pinyin without tones, or English.',
+            hanzi: 'The input is Chinese characters.',
+            pinyin: 'The input is pinyin, with tone marks, tone numbers or no tones at all.',
+            english: 'The input is English (or another language) to be expressed in Chinese.'
+        };
+
+        function buildPrompt(input, script, mode) {
             const learn = script === 'traditional' ? 'Traditional' : 'Simplified';
             const other = script === 'traditional' ? 'Simplified' : 'Traditional';
-            return `Analyze this Chinese sentence for a learner of ${learn} Chinese: ${JSON.stringify(sentence)}
+            return `A learner of ${learn} Chinese entered: ${JSON.stringify(input)}
+${MODE_HINTS[mode] || MODE_HINTS.auto}
 
-Return JSON:
-- sentence: the sentence written in ${learn} characters (convert it if the input uses ${other}); keep the wording and punctuation otherwise unchanged.
+First turn the input into one Chinese sentence in ${learn} characters:
+- Chinese characters: use them as they are (convert ${other} to ${learn}); keep the wording and punctuation unchanged.
+- Pinyin with tones: write the characters those syllables and tones spell, choosing the most natural sentence.
+- Pinyin without tones: choose the most likely, natural sentence the syllables could spell. If other readings are plausible (e.g. 他/她, 买/卖, different words with the same syllables), list them in alternatives.
+- English or another language: translate it into natural, everyday Mandarin as a native speaker would say it. List other good ways to say it (more casual, more formal, regional) in alternatives.
+
+Then analyze that Chinese sentence. Return JSON:
+- input_type: "hanzi", "pinyin" (has tone marks or numbers), "pinyin_toneless" or "english" (any non-Chinese language).
+- sentence: the Chinese sentence in ${learn} characters, with Chinese punctuation.
+- interpretation_note: for pinyin or English input, one short sentence on how you read the input or any choice you made (e.g. "Read 'ta' as 他; could be 她."); otherwise "".
+- alternatives: up to 3 other Chinese sentences in ${learn} characters, each with a short English note on how it differs; [] for Chinese-character input or when there is no real alternative.
 - other_script: the same sentence in ${other} characters.
 - translation: natural English.
 - words: split the sentence into words, in order, exactly as they appear in "sentence" (Chinese has no spaces: group characters into dictionary words, e.g. 学习 is one word). Leave out punctuation. Concatenating all words should give the sentence minus punctuation. For each word:
@@ -162,6 +192,24 @@ Return JSON:
             return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         }
 
+        const HAN_RE = /[㐀-鿿豈-﫿]/;
+        const MODES = ['auto', 'hanzi', 'pinyin', 'english'];
+        const INPUT_LABELS = { hanzi: 'Chinese characters', pinyin: 'Pinyin', pinyin_toneless: 'Pinyin without tones', english: 'English' };
+
+        function getMode() { const m = localStorage.getItem('hanzi_input_mode'); return MODES.includes(m) ? m : 'auto'; }
+        function setMode(mode) {
+            localStorage.setItem('hanzi_input_mode', mode);
+            document.querySelectorAll('#modePicker .mode-btn').forEach(b => {
+                const on = b.dataset.mode === mode;
+                b.classList.toggle('bg-white', on);
+                b.classList.toggle('shadow-sm', on);
+                b.classList.toggle('text-red-600', on);
+                b.classList.toggle('text-slate-500', !on);
+                b.setAttribute('aria-checked', on ? 'true' : 'false');
+                b.setAttribute('role', 'radio');
+            });
+        }
+
         function getModel() { return (localStorage.getItem('gemini_model') || '').trim() || DEFAULT_MODEL; }
         function getScript() { return localStorage.getItem('hanzi_script') === 'traditional' ? 'traditional' : 'simplified'; }
 
@@ -169,6 +217,7 @@ Return JSON:
             document.getElementById('apiKeyInput').value = localStorage.getItem('gemini_api_key') || '';
             document.getElementById('modelInput').value = getModel();
             document.getElementById('scriptInput').value = getScript();
+            setMode(getMode());
             if (localStorage.getItem('hanzi_hide_pinyin') === '1') setPinyinHidden(true);
             if ('serviceWorker' in navigator) {
                 navigator.serviceWorker.register('service-worker.js').catch(err => console.warn('Service worker registration failed:', err));
@@ -358,8 +407,31 @@ Return JSON:
             return `<div><div class="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2 border-b pb-1">${title}</div>${body}</div>`;
         }
 
+        // For pinyin or English input: what was typed, how Gemini read it, and other possible sentences.
+        function renderInputNote() {
+            const d = currentAnalysis, box = document.getElementById('inputNote');
+            const alts = (d.alternatives || []).filter(a => a && a.sentence && a.sentence !== d.sentence);
+            if (d.input_type === 'hanzi' || !d.input_type) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+            box.innerHTML = `
+                <div><span class="font-bold text-slate-600">${escapeHtml(INPUT_LABELS[d.input_type] || 'Input')}:</span> ${escapeHtml(d._input)}</div>
+                ${d.interpretation_note ? `<div class="mt-1">${escapeHtml(d.interpretation_note)}</div>` : ''}
+                ${alts.length ? `<div class="mt-2 font-bold text-slate-600">Other ways it could be</div>
+                    <ul class="mt-1 space-y-1">${alts.map((a, i) => `<li><button type="button" onclick="analyzeAlternative(${i})" class="text-left w-full rounded-xl bg-white px-3 py-2 hover:bg-red-50"><span lang="zh" class="text-base text-slate-800">${escapeHtml(a.sentence)}</span>${a.note ? `<span class="block text-[11px] text-slate-400">${escapeHtml(a.note)}</span>` : ''}</button></li>`).join('')}</ul>
+                    <div class="mt-1 text-[10px] text-slate-400">Tap one to analyze it instead.</div>` : ''}`;
+            box.classList.remove('hidden');
+        }
+
+        function analyzeAlternative(i) {
+            const alts = (currentAnalysis.alternatives || []).filter(a => a && a.sentence && a.sentence !== currentAnalysis.sentence);
+            if (!alts[i]) return;
+            document.getElementById('sentenceInput').value = alts[i].sentence;
+            setMode('hanzi');
+            mineSentence();
+        }
+
         function renderResult() {
             const d = currentAnalysis;
+            renderInputNote();
             document.getElementById('sentenceView').innerHTML = sentenceHtml('app');
             const grammar = (d.grammar || []).filter(g => g && g.point);
             const parts = [
@@ -382,6 +454,7 @@ Return JSON:
         function validateAnalysis(data) {
             if (!data || typeof data !== 'object') return { valid: false, error: 'Empty response from API' };
             if (typeof data.sentence !== 'string' || !data.sentence.trim()) return { valid: false, error: 'Invalid response: missing sentence' };
+            if (!HAN_RE.test(data.sentence)) return { valid: false, error: 'Gemini could not turn the input into a Chinese sentence. Try another input type.' };
             if (typeof data.translation !== 'string') return { valid: false, error: 'Invalid response: missing translation' };
             if (!Array.isArray(data.words) || !data.words.length) return { valid: false, error: 'Invalid response: missing words' };
             for (const w of data.words) {
@@ -420,7 +493,7 @@ Return JSON:
             const sentence = document.getElementById('sentenceInput').value.trim();
             const apiKey = localStorage.getItem('gemini_api_key');
             if (!sentence) return showToast('Please enter a sentence', 'bg-rose-500');
-            if (!/[㐀-鿿豈-﫿]/.test(sentence)) return showToast('That doesn\'t look like Chinese', 'bg-rose-500');
+            if (getMode() === 'hanzi' && !HAN_RE.test(sentence)) return showToast('No Chinese characters found. Try Auto, Pinyin or English.', 'bg-rose-500', 3000);
             if (!apiKey) { openSettings(); return showToast('Missing API Key in Settings', 'bg-rose-500'); }
 
             const btn = document.getElementById('mineBtn'), spinner = document.getElementById('btnSpinner'), text = document.getElementById('btnText');
@@ -433,7 +506,7 @@ Return JSON:
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                         body: JSON.stringify({
-                            contents: [{ parts: [{ text: buildPrompt(sentence, getScript()) }] }],
+                            contents: [{ parts: [{ text: buildPrompt(sentence, getScript(), getMode()) }] }],
                             generationConfig: { responseMimeType: 'application/json', responseSchema: RESPONSE_SCHEMA }
                         })
                     });
@@ -457,6 +530,7 @@ Return JSON:
 
                 const analysis = parseAnalysis(analysisText);
                 analysis.sentence = analysis.sentence.trim();
+                analysis._input = sentence;
                 readings = computeReadings(analysis.sentence);
                 analysis._spans = alignWords(readings.map(r => r.ch), analysis.words, readings);
                 currentAnalysis = analysis;
@@ -513,6 +587,7 @@ Return JSON:
                 grammar.forEach(g => lines.push(`• ${escapeHtml(g.point)}: ${escapeHtml(g.explanation)}`));
             }
             if (d.other_script && d.other_script !== d.sentence) lines.push('', escapeHtml(d.other_script));
+            if (d.input_type && d.input_type !== 'hanzi') lines.push('', `<i>From ${escapeHtml((INPUT_LABELS[d.input_type] || 'input').toLowerCase())}: ${escapeHtml(d._input)}</i>`);
             if (d.regional_note) lines.push('', '<b>Mainland / Taiwan</b>', escapeHtml(d.regional_note));
             if (d.slang_or_culture) lines.push('', '<b>Notes</b>', escapeHtml(d.slang_or_culture));
             return { front, back: lines.join('<br>') };
@@ -547,6 +622,7 @@ Return JSON:
 
         function clearResult() {
             document.getElementById('resultCard').classList.add('hidden');
+            document.getElementById('inputNote').classList.add('hidden');
             document.getElementById('sentenceInput').value = '';
             currentAnalysis = null; readings = null; focusIndex = null;
         }
