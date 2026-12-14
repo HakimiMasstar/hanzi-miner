@@ -83,6 +83,14 @@
                         <option value="traditional">Traditional (繁體)</option>
                     </select>
                 </div>
+                <div>
+                    <label for="cardPinyinInput" class="block text-xs font-bold text-slate-400 uppercase mb-2 tracking-widest">Pinyin on card front</label>
+                    <select id="cardPinyinInput" class="w-full p-4 bg-slate-50 rounded-xl outline-none focus:ring-2 focus:ring-red-500 shadow-inner">
+                        <option value="always">Always shown</option>
+                        <option value="tap">Hidden, tap sentence to show</option>
+                        <option value="off">Off</option>
+                    </select>
+                </div>
                 <button type="button" onclick="saveSettings()" class="w-full bg-slate-900 text-white font-bold py-4 rounded-xl mt-4">Save Configuration</button>
             </div>
         </div>
@@ -211,12 +219,14 @@ Then analyze that Chinese sentence. Return JSON:
         }
 
         function getModel() { return (localStorage.getItem('gemini_model') || '').trim() || DEFAULT_MODEL; }
+        function getCardPinyin() { const v = localStorage.getItem('hanzi_card_front_pinyin'); return ['always', 'tap', 'off'].includes(v) ? v : 'always'; }
         function getScript() { return localStorage.getItem('hanzi_script') === 'traditional' ? 'traditional' : 'simplified'; }
 
         window.addEventListener('load', () => {
             document.getElementById('apiKeyInput').value = localStorage.getItem('gemini_api_key') || '';
             document.getElementById('modelInput').value = getModel();
             document.getElementById('scriptInput').value = getScript();
+            document.getElementById('cardPinyinInput').value = getCardPinyin();
             setMode(getMode());
             if (localStorage.getItem('hanzi_hide_pinyin') === '1') setPinyinHidden(true);
             if ('serviceWorker' in navigator) {
@@ -235,6 +245,7 @@ Then analyze that Chinese sentence. Return JSON:
             localStorage.setItem('gemini_model', model);
             document.getElementById('modelInput').value = model;
             localStorage.setItem('hanzi_script', document.getElementById('scriptInput').value);
+            localStorage.setItem('hanzi_card_front_pinyin', document.getElementById('cardPinyinInput').value);
             showToast('Settings Saved', 'bg-slate-900');
             closeSettings();
         }
@@ -323,11 +334,33 @@ Then analyze that Chinese sentence. Return JSON:
                     if (a.zh && b.zh && a.spokenTone === 3 && b.spokenTone === 3) {
                         a.spoken = numToMarked(stripTone(a.dict) + '2');
                         a.spokenTone = 2;
+                        a.thirdSandhi = true;
                     }
                 }
             });
             return spans;
         }
+
+        const TONE_NAMES = { 1: '1st', 2: '2nd', 3: '3rd', 4: '4th', 0: 'neutral' };
+
+        // For every character whose spoken tone differs from its dictionary tone, record why.
+        function annotateToneChanges(rd) {
+            rd.forEach((c, i) => {
+                delete c.reason;
+                if (!c.zh || c.spoken === c.dict) return;
+                const next = rd.slice(i + 1).find(x => x.zh);
+                const nx = next ? ` (${next.ch} ${next.dict})` : '';
+                if (c.thirdSandhi) c.reason = `a 3rd tone becomes 2nd tone before another 3rd tone${nx}`;
+                else if (c.ch === '不' && c.spokenTone === 2) c.reason = `不 becomes 2nd tone before a 4th tone${nx}`;
+                else if (c.ch === '一' && c.spokenTone === 2) c.reason = `一 becomes 2nd tone before a 4th tone${nx}`;
+                else if (c.ch === '一' && c.spokenTone === 4) c.reason = `一 becomes 4th tone before a 1st, 2nd or 3rd tone${nx}`;
+                else if (c.spokenTone === 0) c.reason = 'said with a light, neutral tone in this position';
+                else c.reason = `said as a ${TONE_NAMES[c.spokenTone]} tone in this position`;
+            });
+        }
+
+        function toneChanges() { return readings ? readings.filter(c => c.reason) : []; }
+        function toneChangeText(c) { return `${c.ch} ${c.dict} → ${c.spoken}: ${c.reason}`; }
 
         function wordInfo(wi) {
             const w = currentAnalysis.words[wi];
@@ -346,23 +379,46 @@ Then analyze that Chinese sentence. Return JSON:
             if (!c.zh) return escapeHtml(c.ch);
             const color = TONE_COLORS[c.tone] || TONE_COLORS[0];
             const changed = c.spoken !== c.dict;
-            const title = changed ? ` title="said as ${escapeHtml(c.spoken)}"` : '';
+            const title = changed ? ` title="${escapeHtml(toneChangeText(c))}"` : '';
             const mark = changed ? (forCard ? 'text-decoration:underline dotted;' : '') : '';
             const cls = !forCard && changed ? ' class="sandhi"' : '';
             return `<ruby style="color:${color};${mark}"${cls}${title}>${escapeHtml(c.ch)}<rt>${escapeHtml(c.dict)}</rt></ruby>`;
         }
 
-        // Sentence as HTML. mode: 'app' (tappable words), 'card-back' (ruby), 'card-front' (plain, focus in bold).
+        // Card front character: plain black character; pinyin above it (coloured by tone) unless pinyin is off.
+        function frontChar(c) {
+            if (!c.zh || getCardPinyin() === 'off') return escapeHtml(c.ch);
+            const mark = c.reason ? ';text-decoration:underline dotted' : '';
+            return `<ruby>${escapeHtml(c.ch)}<rt style="color:${TONE_COLORS[c.tone] || TONE_COLORS[0]}${mark}">${escapeHtml(c.dict)}</rt></ruby>`;
+        }
+
+        // Card front, wrapped for the chosen pinyin setting. "tap" uses a hidden checkbox so it needs no
+        // JavaScript in Anki: tapping the sentence ticks the box, and the CSS then shows the pinyin.
+        function cardFrontHtml() {
+            const html = sentenceHtml('card-front');
+            const setting = getCardPinyin();
+            if (setting === 'off') return html;
+            // With pinyin shown, also say which tones change and why (same visibility as the pinyin).
+            const changes = toneChanges();
+            const notes = changes.length
+                ? `<span class="hzm-n" style="display:block;font-size:0.45em;line-height:1.5;color:#64748b;margin-top:4px">${changes.map(c => escapeHtml(toneChangeText(c))).join('<br>')}</span>`
+                : '';
+            if (setting === 'always') return `<span style="line-height:2.4">${html}</span>${notes}`;
+            return `<style>.hzm-t{display:none}.hzm-s rt{visibility:hidden}.hzm-t:checked+.hzm-s rt{visibility:visible}.hzm-h{display:block;font-size:0.45em;color:#94a3b8}.hzm-t:checked+.hzm-s .hzm-h{display:none}.hzm-s .hzm-n{display:none!important}.hzm-t:checked+.hzm-s .hzm-n{display:block!important}</style>`
+                + `<label style="cursor:pointer"><input type="checkbox" class="hzm-t"><span class="hzm-s" style="line-height:2.4">${html}<span class="hzm-h">tap for pinyin</span>${notes}</span></label>`;
+        }
+
+        // Sentence as HTML. mode: 'app' (tappable words), 'card-back' (ruby), 'card-front' (characters, focus in bold).
         function sentenceHtml(mode) {
             const spans = currentAnalysis._spans;
             let html = '';
             for (let p = 0; p < readings.length;) {
                 const span = spans.find(s => s.start === p);
-                if (!span) { html += mode === 'card-front' ? escapeHtml(readings[p].ch) : rubyChar(readings[p], mode === 'card-back'); p++; continue; }
+                if (!span) { html += mode === 'card-front' ? frontChar(readings[p]) : rubyChar(readings[p], mode === 'card-back'); p++; continue; }
                 const chars = readings.slice(span.start, span.end);
                 const isFocus = span.wi === focusIndex;
                 if (mode === 'card-front') {
-                    const text = escapeHtml(chars.map(c => c.ch).join(''));
+                    const text = chars.map(frontChar).join('');
                     html += isFocus ? `<b><u>${text}</u></b>` : text;
                 } else if (mode === 'card-back') {
                     const inner = chars.map(c => rubyChar(c, true)).join('');
@@ -389,7 +445,10 @@ Then analyze that Chinese sentence. Return JSON:
             const lines = [];
             if (w.measure_word) lines.push(`Measure word: ${escapeHtml(w.measure_word)}`);
             if (w.other_script && w.other_script !== w.word) lines.push(`${getScript() === 'traditional' ? 'Simplified' : 'Traditional'}: ${escapeHtml(w.other_script)}`);
-            if (sandhi) lines.push(`Said as: ${escapeHtml(spoken)}`);
+            if (sandhi) {
+                lines.push(`<span class="text-slate-600">Said as: <b>${escapeHtml(spoken)}</b></span>`);
+                chars.filter(c => c.reason).forEach(c => lines.push(`↳ ${escapeHtml(toneChangeText(c))}`));
+            }
             if (w.characters?.length > 1) lines.push(w.characters.map(c => `${escapeHtml(c.char)} ${escapeHtml(c.meaning)}`).join(' · '));
             if (w.chengyu_story) lines.push(escapeHtml(w.chengyu_story));
             if (mismatch) lines.push(`<span class="text-amber-600">⚠ Gemini reads this as ${escapeHtml(w.pinyin)}. Check a dictionary.</span>`);
@@ -436,6 +495,7 @@ Then analyze that Chinese sentence. Return JSON:
             const grammar = (d.grammar || []).filter(g => g && g.point);
             const parts = [
                 `<div class="text-center">${d.other_script && d.other_script !== d.sentence ? `<div lang="zh" class="text-slate-400 text-sm mb-2">${escapeHtml(d.other_script)}</div>` : ''}<div class="text-base font-bold italic">"${escapeHtml(d.translation)}"</div></div>`,
+                toneChanges().length ? section('Tone changes', `<p class="text-xs text-slate-400 mb-2">Pinyin shows dictionary tones. These are said differently here:</p><ul class="space-y-1">${toneChanges().map(c => `<li><span lang="zh" class="font-bold">${escapeHtml(c.ch)}</span> ${escapeHtml(c.dict)} → <b>${escapeHtml(c.spoken)}</b>: ${escapeHtml(c.reason)}</li>`).join('')}</ul>`) : '',
                 section('Words', `<ul class="space-y-2">${d.words.map((_, wi) => wordCardHtml(wi)).join('')}</ul>`),
                 grammar.length ? section('Grammar', `<ul class="space-y-2">${grammar.map(g => `<li><span lang="zh" class="font-bold text-slate-700">${escapeHtml(g.point)}</span>: ${escapeHtml(g.explanation)}</li>`).join('')}</ul>`) : '',
                 d.regional_note ? section('Mainland / Taiwan', `<p>${escapeHtml(d.regional_note)}</p>`) : '',
@@ -533,6 +593,7 @@ Then analyze that Chinese sentence. Return JSON:
                 analysis._input = sentence;
                 readings = computeReadings(analysis.sentence);
                 analysis._spans = alignWords(readings.map(r => r.ch), analysis.words, readings);
+                annotateToneChanges(readings);
                 currentAnalysis = analysis;
                 focusIndex = null;
 
@@ -566,7 +627,7 @@ Then analyze that Chinese sentence. Return JSON:
             if (w.part_of_speech) extra.push(escapeHtml(w.part_of_speech));
             if (w.measure_word) extra.push(`measure word ${escapeHtml(w.measure_word)}`);
             if (w.other_script && w.other_script !== w.word) extra.push(escapeHtml(w.other_script));
-            if (sandhi) extra.push(`said as ${escapeHtml(spoken)}`);
+            if (sandhi) extra.push(`said as ${escapeHtml(spoken)}`);   // reasons are in the card's "Tone changes" section
             if (extra.length) line += `<br><i>${extra.join(' · ')}</i>`;
             if (w.characters?.length > 1) line += `<br>${w.characters.map(c => `${escapeHtml(c.char)} ${escapeHtml(c.meaning)}`).join(' · ')}`;
             if (w.chengyu_story) line += `<br>${escapeHtml(w.chengyu_story)}`;
@@ -576,9 +637,13 @@ Then analyze that Chinese sentence. Return JSON:
         // Front: characters only (focus word bold). Back: tone-coloured pinyin, translation, focus word, breakdown.
         function buildCard() {
             const d = currentAnalysis;
-            const front = sentenceHtml('card-front');
+            const front = cardFrontHtml();
             const lines = [`<div style="font-size:1.4em;line-height:2.4">${sentenceHtml('card-back')}</div>`, `<b>${escapeHtml(d.translation)}</b>`];
             if (focusIndex !== null) lines.push('', '<b>Focus word</b>', cardWordLine(focusIndex, true));
+            if (toneChanges().length) {
+                lines.push('', '<b>Tone changes</b> <i>(pinyin shows dictionary tones)</i>');
+                toneChanges().forEach(c => lines.push(`• ${escapeHtml(c.ch)} ${escapeHtml(c.dict)} → <b>${escapeHtml(c.spoken)}</b>: ${escapeHtml(c.reason)}`));
+            }
             lines.push('', '<b>Words</b>');
             d.words.forEach((_, wi) => { if (wi !== focusIndex) lines.push('• ' + cardWordLine(wi, false)); });
             const grammar = (d.grammar || []).filter(g => g && g.point);
