@@ -1,5 +1,5 @@
 {
-  "id": "./",
+  "id": "/hanzi-miner/",
   "name": "Hanzi Miner",
   "short_name": "H-Mine",
   "description": "Analyze Chinese sentences with Gemini and send them to AnkiDroid.",
