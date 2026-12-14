@@ -398,11 +398,12 @@ Then analyze that Chinese sentence. Return JSON:
             return `<ruby style="color:${color};${mark}"${cls}${title}>${escapeHtml(c.ch)}<rt>${escapeHtml(c.dict)}</rt></ruby>`;
         }
 
-        // Card front character: plain black character; pinyin above it (coloured by tone) unless pinyin is off.
+        // Card front character: no tone colours on the front (characters and pinyin both in the card's text
+        // colour), so colours don't give the tones away. Pinyin above it unless pinyin is off.
         function frontChar(c) {
             if (!c.zh || getCardPinyin() === 'off') return escapeHtml(c.ch);
-            const mark = c.reason ? ';text-decoration:underline dotted' : '';
-            return `<ruby>${escapeHtml(c.ch)}<rt style="color:${TONE_COLORS[c.tone] || TONE_COLORS[0]}${mark}">${escapeHtml(c.dict)}</rt></ruby>`;
+            const style = c.reason ? ' style="text-decoration:underline dotted"' : '';
+            return `<ruby>${escapeHtml(c.ch)}<rt${style}>${escapeHtml(c.dict)}</rt></ruby>`;
         }
 
         // Card front, wrapped for the chosen pinyin setting. "tap" uses a hidden checkbox so it needs no
